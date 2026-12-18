@@ -1,0 +1,319 @@
+name: Build release candidates
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, matching frontend/pubspec.yaml (e.g. v1.0.0)
+        type: string
+        required: true
+      create_draft:
+        description: Create a draft with tested packages, including desktop builds without publisher certificates
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate version tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python3 scripts/check-release-tag.py
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: backend/go.sum
+      - run: flutter pub get --enforce-lockfile
+        working-directory: frontend
+      - run: flutter analyze --no-pub
+        working-directory: frontend
+      - run: flutter test --no-pub
+        working-directory: frontend
+      - run: go -C backend test -race ./...
+      - run: python3 scripts/test_release_assets.py
+  android:
+    needs: checks
+    environment: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: flutter pub get --enforce-lockfile
+        working-directory: frontend
+      - name: Build signed public APK without personal Firebase configuration
+        env:
+          CODEX_BRIDGE_ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CODEX_BRIDGE_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          CODEX_BRIDGE_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CODEX_BRIDGE_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: python3 scripts/ci-android-build.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: signed-android
+          path: dist/public-assets/*.apk
+          if-no-files-found: error
+  desktop:
+    needs: checks
+    environment: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux
+            label: ubuntu-amd64
+          - os: macos-15
+            target: macos
+            label: macos-arm64
+          - os: macos-15-intel
+            target: macos
+            label: macos-intel
+          - os: windows-2022
+            target: windows
+            label: windows-amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+      - if: matrix.target == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libjsoncpp-dev
+      - run: flutter pub get --enforce-lockfile
+        working-directory: frontend
+      - if: matrix.target == 'macos'
+        name: Prepare optional Developer ID signing in the ephemeral runner
+        env:
+          MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          MAC_DEVELOPER_ID: ${{ secrets.MAC_DEVELOPER_ID }}
+          MAC_APPLE_ID: ${{ secrets.MAC_APPLE_ID }}
+          MAC_APP_PASSWORD: ${{ secrets.MAC_APP_PASSWORD }}
+          MAC_TEAM_ID: ${{ secrets.MAC_TEAM_ID }}
+        run: bash scripts/ci-macos-signing.sh
+      - if: matrix.target != 'windows'
+        run: bash scripts/build-desktop.sh '${{ matrix.target }}'
+      - if: matrix.target == 'macos'
+        name: Verify the packaged Mac client and check startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          folder="$(mktemp -d)"
+          if [[ -f dist/desktop/codex-bridge-$(python3 scripts/release-version.py)-${{ matrix.label }}-unsigned.zip ]]; then
+            ditto -x -k dist/desktop/*-unsigned.zip "$folder"
+          else
+            hdiutil attach dist/desktop/*.dmg -readonly -nobrowse -mountpoint "$folder"
+            trap 'hdiutil detach "$folder"' EXIT
+          fi
+          app="$folder/CodexBridge.app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/CodexBridge" &
+          pid=$!
+          sleep 10
+          kill -0 "$pid"
+          lsof -nP -a -p "$pid" -d txt | grep -F 'App.framework/' >/dev/null
+          kill "$pid"
+      - if: matrix.target == 'linux'
+        name: Install on a minimal Ubuntu desktop and wait for the first frame
+        run: |
+          docker run --rm -v "$PWD/dist/desktop:/packages:ro" ubuntu:24.04 bash -euc '
+            export DEBIAN_FRONTEND=noninteractive NO_AT_BRIDGE=1
+            apt-get update -qq
+            apt-get install -y --no-install-recommends /packages/*.deb xvfb xauth x11-utils dbus-x11
+            timeout 45 xvfb-run -a dbus-run-session bash -eu <<EOF
+          gnome-keyring-daemon --start --components=secrets
+          codex-bridge-app > /tmp/client.log 2>&1 &
+          pid=\$!
+          for attempt in {1..30}; do
+            kill -0 "\$pid"
+            if xwininfo -name "Codex Bridge" 2>/dev/null | grep -q IsViewable; then
+              sleep 2
+              cat /tmp/client.log
+              if grep -q "Unhandled Exception" /tmp/client.log; then exit 1; fi
+              kill "\$pid"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+          EOF
+          '
+      - if: matrix.target == 'windows'
+        run: flutter build windows --release --no-pub
+        working-directory: frontend
+      - if: matrix.target == 'windows'
+        name: Package Windows installer
+        shell: pwsh
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          CODEX_BRIDGE_WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          if ($env:WINDOWS_PFX_BASE64) {
+            $env:CODEX_BRIDGE_WINDOWS_PFX = "$env:RUNNER_TEMP/release-signing.pfx"
+            [IO.File]::WriteAllBytes($env:CODEX_BRIDGE_WINDOWS_PFX, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
+          }
+          ./scripts/package-windows.ps1
+      - if: matrix.target == 'windows'
+        name: Install the Windows client and check its first window
+        shell: pwsh
+        run: |
+          $setup = Get-Item ./dist/desktop/*-setup.exe
+          $installer = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -PassThru -Wait
+          if ($installer.ExitCode -ne 0) { throw 'Installation failed' }
+          $app = Start-Process "$env:LOCALAPPDATA/Programs/CodexBridge/CodexBridge.exe" -PassThru
+          try {
+            for ($n = 0; $n -lt 30; $n++) {
+              $app.Refresh()
+              if ($app.HasExited) { throw 'Client exited at startup' }
+              if ($app.MainWindowHandle -ne 0) { break }
+              Start-Sleep 1
+            }
+            if ($app.MainWindowHandle -eq 0) { throw 'Client did not open a window' }
+          } finally {
+            if (-not $app.HasExited) { $app.CloseMainWindow() | Out-Null }
+          }
+      - if: always() && matrix.target == 'macos'
+        name: Remove temporary Apple signing keychain
+        run: |
+          if [ -f "$RUNNER_TEMP/bridge-release.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/bridge-release.keychain-db"
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-desktop-${{ matrix.label }}
+          path: dist/desktop/*
+          if-no-files-found: error
+  bundle:
+    needs: [checks, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: signed-android
+          path: dist/public-assets
+      - name: Build backend packages and corresponding sources
+        env:
+          CODEX_BRIDGE_BUILD_APK: 'false'
+          CODEX_BRIDGE_RELEASE_DIR: ${{ runner.temp }}/release
+        run: |
+          version=$(python3 scripts/release-version.py)
+          export CODEX_BRIDGE_APK_PATH="$GITHUB_WORKSPACE/dist/public-assets/codex-bridge-$version-android.apk"
+          bash scripts/package-release.sh
+          python3 scripts/validate-public-release.py "$CODEX_BRIDGE_RELEASE_DIR"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-base
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+  windows_host:
+    needs: bundle
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: release-base
+          path: ${{ runner.temp }}/windows-host
+      - name: Test Windows console, authentication and private configuration
+        shell: pwsh
+        run: |
+          go -C backend vet .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go -C backend test -count=1 -tags purego .
+      - name: Start and stop the packaged host in an isolated profile
+        shell: pwsh
+        run: |
+          $zip = Get-Item "$env:RUNNER_TEMP/windows-host/*-backend-windows-amd64-unsigned.zip"
+          $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash
+          if ((Get-Content "$env:RUNNER_TEMP/windows-host/SHA256SUMS") -notcontains "$hash  $($zip.Name)") {
+            throw 'Unexpected Windows host digest'
+          }
+          $dest = "$env:RUNNER_TEMP/host check"
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
+          $exe = "$dest/codex-bridge/codex-bridge.exe"
+          $env:CODEX_BRIDGE_CONFIG_DIR = "$dest/settings"
+          $env:CODEX_HOME = "$dest/cli"
+          $env:CODEX_BRIDGE_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $broker = Start-Process -FilePath $exe -ArgumentList broker -PassThru
+          try {
+            for ($n = 0; $n -lt 30; $n++) {
+              if ($broker.HasExited) { throw 'Unexpected broker exit' }
+              & $exe status 2>$null
+              if ($LASTEXITCODE -eq 0) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            if ($LASTEXITCODE) { throw 'Host did not become ready' }
+            & $exe dashboard --once
+            if ($LASTEXITCODE) { throw 'Dashboard failed' }
+            & $exe stop
+            if ($LASTEXITCODE -or !$broker.WaitForExit(15000) -or $broker.ExitCode) { throw 'Host did not stop cleanly' }
+          } finally {
+            if (!$broker.HasExited) { Stop-Process -Id $broker.Id }
+          }
+  draft:
+    if: inputs.create_draft
+    needs: [bundle, desktop, windows_host]
+    environment: release
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - name: Create a draft with verified packages and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_ASSET_DIR: ${{ runner.temp }}/release
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/create-release-draft.py

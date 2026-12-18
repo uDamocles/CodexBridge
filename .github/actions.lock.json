@@ -1,0 +1,38 @@
+{
+  "actions/checkout": {
+    "tag": "v6",
+    "commit": "d23441a48e516b6c34aea4fa41551a30e30af803",
+    "license": "MIT",
+    "licenseFile": ".github/licenses/actions-checkout-MIT.txt"
+  },
+  "actions/setup-go": {
+    "tag": "v6",
+    "commit": "924ae3a1cded613372ab5595356fb5720e22ba16",
+    "license": "MIT",
+    "licenseFile": ".github/licenses/actions-setup-go-MIT.txt"
+  },
+  "actions/setup-java": {
+    "tag": "v5",
+    "commit": "b6effb05e454b25005698d916606bdc6ffcbf961",
+    "license": "MIT",
+    "licenseFile": ".github/licenses/actions-setup-java-MIT.txt"
+  },
+  "actions/upload-artifact": {
+    "tag": "v6",
+    "commit": "b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+    "license": "MIT",
+    "licenseFile": ".github/licenses/actions-upload-artifact-MIT.txt"
+  },
+  "actions/download-artifact": {
+    "tag": "v6",
+    "commit": "018cc2cf5baa6db3ef3c5f8a56943fffe632ef53",
+    "license": "MIT",
+    "licenseFile": ".github/licenses/actions-download-artifact-MIT.txt"
+  },
+  "subosito/flutter-action": {
+    "tag": "v2",
+    "commit": "65e5822761c45b7f5db6a348c78e39e77e3ff2dc",
+    "license": "MIT",
+    "licenseFile": ".github/licenses/subosito-flutter-action-MIT.txt"
+  }
+}

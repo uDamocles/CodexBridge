@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Codex Bridge · appareils</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#eaf0f5;color:#253746;font:15px/1.5 system-ui,sans-serif}
+    header{padding:20px 24px;background:white;border-bottom:1px solid #ced8e1;display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+    h1{font-size:20px;line-height:1.3;margin:0;letter-spacing:-.3px}p{margin:4px 0 0;color:#586b7a;font-size:13px}
+    nav{display:flex;gap:8px;flex-wrap:wrap}button,select{font:inherit;border:1px solid #ced8e1;border-radius:8px;padding:10px 14px;min-height:44px;background:white;color:inherit;cursor:pointer}
+    button[aria-pressed=true]{background:#155495;color:white;border-color:#155495}button:focus-visible,select:focus-visible{outline:3px solid #237abd;outline-offset:3px}
+    main{padding:24px;display:grid;place-items:start center;overflow:hidden}.frame{border:1px solid #b7c7d4;border-radius:16px;box-shadow:0 12px 40px #25374618;background:white;overflow:hidden}
+    iframe{display:block;border:0;transform-origin:top left}label{display:flex;align-items:center;gap:8px}
+    @media(max-width:600px){header{padding:16px}main{padding:16px}nav{gap:6px}button{padding:10px 12px}}
+  </style>
+</head>
+<body>
+<header><div><h1>Codex Bridge</h1><p>Interface réelle, conversations de démonstration. Ouvrez une carte pour explorer.</p></div>
+<nav aria-label="Appareils"><button data-device="desktop" aria-pressed="false">Bureau</button><button data-device="tablet" aria-pressed="false">Tablette</button><button data-device="mobile" aria-pressed="true">Mobile</button></nav>
+<label>Mode <select id="theme"><option value="default">Clair</option><option value="dark">Sombre</option></select></label></header>
+<main><div class="frame"><iframe title="Aperçu de Codex Bridge" src="index.html"></iframe></div></main>
+<script>
+const sizes={desktop:[1280,900],tablet:[768,1024],mobile:[390,844]}, frame=document.querySelector('.frame'),app=document.querySelector('iframe');
+const params=new URLSearchParams(location.search);
+let device=params.get('device')||'mobile';if(!sizes[device])device='mobile';
+const pages=['index.html','readme-fr.html','readme-en.html'];
+let page=pages.includes(params.get('page'))?params.get('page'):'index.html';
+if(page!=='index.html'){document.querySelector('header p').textContent='README rendu en Markdown, dans une présentation de dépôt Git. Cliquez sur les captures pour les agrandir.';app.title='README de Codex Bridge'}
+const initialAppParams=new URLSearchParams();for(const key of ['screen','lang','theme']){if(params.has(key))initialAppParams.set(key,params.get(key))}
+app.src=page+'?'+initialAppParams;document.querySelector('#theme').value=params.get('theme')==='dark'?'dark':'default';
+function resize(){const [w,h]=sizes[device],scale=Math.min(1,(innerWidth-(innerWidth<600?32:48))/w);app.style.width=w+'px';app.style.height=h+'px';app.style.transform=`scale(${scale})`;frame.style.width=(w*scale+2)+'px';frame.style.height=(h*scale+2)+'px';document.querySelectorAll('[data-device]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.device===device)))}
+document.querySelectorAll('[data-device]').forEach(b=>b.addEventListener('click',()=>{device=b.dataset.device;resize();params.set('device',device);history.replaceState(null,'','?'+params)}));
+document.querySelector('#theme').addEventListener('change',e=>{try{const current=app.contentWindow.location.pathname.slice(1);if(pages.includes(current))page=current}catch{}initialAppParams.set('theme',e.target.value);params.set('theme',e.target.value);if(page!=='index.html')params.set('page',page);history.replaceState(null,'','?'+params);app.src=page+'?'+initialAppParams});addEventListener('resize',resize);resize();
+</script>
+</body>
+</html>

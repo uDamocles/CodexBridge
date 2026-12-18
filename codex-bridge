@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+resolve_script_path() {
+  local source_path="$1"
+  local link_target
+  while [[ -L "$source_path" ]]; do
+    link_target="$(readlink "$source_path")"
+    if [[ "$link_target" == /* ]]; then
+      source_path="$link_target"
+    else
+      source_path="$(cd -- "$(dirname -- "$source_path")" && pwd -P)/$link_target"
+    fi
+  done
+  (cd -- "$(dirname -- "$source_path")" && printf '%s/%s\n' "$PWD" "$(basename -- "$source_path")")
+}
+
+self_path="$(resolve_script_path "${BASH_SOURCE[0]}")"
+self_dir="$(dirname -- "$self_path")"
+
+if [[ -x "${self_dir}/scripts/install.sh" ]]; then
+  repository_root="$self_dir"
+  install_command="${repository_root}/scripts/install.sh"
+  start_command="${repository_root}/scripts/start-backend.sh"
+  stop_command="${repository_root}/scripts/stop-backend.sh"
+  status_command="${repository_root}/scripts/status-backend.sh"
+  configure_command="${repository_root}/scripts/configure-intellij.sh"
+  dashboard_window_command="${repository_root}/scripts/codex-bridge-dashboard.command"
+else
+  repository_root=""
+  install_command=""
+  start_command="${self_dir}/codex-bridge-start"
+  stop_command="${self_dir}/codex-bridge-stop"
+  status_command="${self_dir}/codex-bridge-status"
+  configure_command="${self_dir}/codex-bridge-configure-intellij"
+  dashboard_window_command="${self_dir}/codex-bridge-dashboard.command"
+fi
+
+usage() {
+  cat <<'EOF'
+Usage : codex-bridge COMMANDE [options]
+
+Gère le backend Codex Bridge sur macOS et Ubuntu.
+
+Commandes :
+  install     installe ou met à jour le backend et les intégrations Codex
+  start       démarre le backend
+  stop        arrête proprement le backend
+  restart     redémarre proprement le backend
+  status      affiche l’état et l’adresse du backend
+  doctor      vérifie les accès de l’hôte et, avec --git, la lecture du dépôt courant
+  dashboard   ouvre le tableau de bord terminal interactif
+  phone       gère le serveur, l’endpoint public et les appareils
+  configure   réapplique les intégrations IntelliJ et console
+  help        affiche cette aide
+
+La commande install doit être lancée avec l’exécutable présent à la racine du
+dépôt. Ses options sont celles de scripts/install.sh ; l’application Android
+n’est pas reconstruite par cette commande.
+
+Exemples :
+  ./codex-bridge install
+  codex-bridge start
+  codex-bridge status
+  codex-bridge dashboard
+  codex-bridge dashboard --window
+  codex-bridge phone server
+  codex-bridge phone add --name "Pixel" --public-key CLE --endpoint HOTE:51820
+  codex-bridge phone list
+  codex-bridge phone remove --name "Pixel"
+  codex-bridge phone reset-endpoint
+  codex-bridge stop
+EOF
+}
+
+require_command() {
+  local command_path="$1"
+  if [[ ! -x "$command_path" ]]; then
+    printf '%s\n' "Commande Codex Bridge introuvable : $command_path" >&2
+    printf '%s\n' "Relancez './codex-bridge install' depuis le dépôt." >&2
+    exit 1
+  fi
+}
+
+subcommand="${1:-help}"
+(( $# > 0 )) && shift
+
+case "$subcommand" in
+  install)
+    if [[ -z "$install_command" ]]; then
+      printf '%s\n' "L’installation nécessite l’exécutable situé à la racine du dépôt Codex Bridge." >&2
+      printf '%s\n' "Placez-vous dans le dépôt puis lancez : ./codex-bridge install" >&2
+      exit 1
+    fi
+    exec "$install_command" --skip-phone "$@"
+    ;;
+  start)
+    require_command "$start_command"
+    exec "$start_command" "$@"
+    ;;
+  stop)
+    require_command "$stop_command"
+    exec "$stop_command" "$@"
+    ;;
+  restart)
+    require_command "$stop_command"
+    require_command "$start_command"
+    "$stop_command"
+    exec "$start_command"
+    ;;
+  status)
+    require_command "$status_command"
+    exec "$status_command" "$@"
+    ;;
+  doctor)
+    if [[ -r "${self_dir}/lib.sh" ]]; then
+      source "${self_dir}/lib.sh"
+    else
+      source "${self_dir}/scripts/lib.sh"
+    fi
+    bridge_load_config
+    require_command "$BRIDGE_BIN"
+    exec env \
+      CODEX_BRIDGE_CONFIG_DIR="$BRIDGE_CONFIG_DIR" \
+      CODEX_BRIDGE_TOKEN_FILE="$BRIDGE_TOKEN_FILE" \
+      CODEX_BRIDGE_CONTROL_ADDR="$BRIDGE_CONTROL_ADDR" \
+      CODEX_REAL_BIN="$BRIDGE_REAL_CODEX_BIN" \
+      "$BRIDGE_BIN" doctor "$@"
+    ;;
+  dashboard)
+    if [[ -r "${self_dir}/lib.sh" ]]; then
+      # shellcheck source=/dev/null
+      source "${self_dir}/lib.sh"
+    else
+      # shellcheck source=scripts/lib.sh
+      source "${self_dir}/scripts/lib.sh"
+    fi
+    bridge_load_config
+    bridge_read_token
+    require_command "$BRIDGE_BIN"
+    exec env \
+      CODEX_BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+      CODEX_BRIDGE_CONFIG_DIR="$BRIDGE_CONFIG_DIR" \
+      CODEX_BRIDGE_CONTROL_ADDR="$BRIDGE_CONTROL_ADDR" \
+      CODEX_BRIDGE_LOG_FILE="$BRIDGE_LOG_FILE" \
+      CODEX_BRIDGE_START_COMMAND="$start_command" \
+      CODEX_BRIDGE_STOP_COMMAND="$stop_command" \
+      CODEX_BRIDGE_DASHBOARD_COMMAND="$self_path" \
+      CODEX_BRIDGE_DASHBOARD_WINDOW_FILE="$dashboard_window_command" \
+      "$BRIDGE_BIN" dashboard "$@"
+    ;;
+  phone)
+    require_command "$start_command"
+    # lib.sh lives alongside the installed commands and in scripts/ in a checkout.
+    if [[ -r "${self_dir}/lib.sh" ]]; then
+      # shellcheck source=/dev/null
+      source "${self_dir}/lib.sh"
+    else
+      # shellcheck source=scripts/lib.sh
+      source "${self_dir}/scripts/lib.sh"
+    fi
+    bridge_load_config
+    require_command "$BRIDGE_BIN"
+    phone_action="${1:-}"
+    was_running=false
+    if [[ "$phone_action" == "add" || "$phone_action" == "remove" ]]; then
+      bridge_read_token
+      bridge_is_healthy && was_running=true
+    fi
+    CODEX_BRIDGE_CONFIG_DIR="$BRIDGE_CONFIG_DIR" "$BRIDGE_BIN" phone "$@"
+    if $was_running; then
+      printf '%s\n' "Rechargement du tunnel WireGuard intégré…"
+      "$stop_command"
+      "$start_command"
+    elif [[ "$phone_action" == "add" || "$phone_action" == "remove" ]]; then
+      printf '%s\n' "La modification prendra effet au prochain démarrage de Codex Bridge."
+    fi
+    ;;
+  configure)
+    require_command "$configure_command"
+    exec "$configure_command" "$@"
+    ;;
+  help|-h|--help)
+    usage
+    ;;
+  *)
+    printf '%s\n\n' "Commande inconnue : $subcommand" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

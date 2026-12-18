@@ -1,0 +1,19 @@
+name: wireguard_bridge
+description: Android WireGuard tunnel integration for Codex Bridge.
+version: 1.0.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.13.1
+  flutter: '>=3.44.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.codexbridge.wireguard_bridge
+        pluginClass: WireGuardBridgePlugin
