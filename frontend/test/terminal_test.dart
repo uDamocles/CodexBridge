@@ -63,6 +63,47 @@ class TerminalPreviewController extends PreviewController {
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  test('terminal stays attached across server maintenance', () async {
+    final api = RecordingTerminalApi();
+    final connection = BridgeTerminalConnection(api, 'session');
+    await connection.start(80, 24);
+    await Future<void>.delayed(Duration.zero);
+    connection.send('old input');
+    api.frames.add({'sequence': 1, 'suspended': true});
+    await Future<void>.delayed(Duration.zero);
+    expect(connection.suspended, isTrue);
+    expect(connection.ready, isFalse);
+    await connection.pause();
+    connection.resume();
+    await Future<void>.delayed(Duration.zero);
+    expect(api.requestedSince, [0, 1]);
+    expect(connection.ready, isFalse);
+    connection.send('paused input');
+    connection.resize(99, 41);
+    api.frames.add({'sequence': 2, 'reset': true});
+    await Future<void>.delayed(Duration.zero);
+    expect(connection.ready, isTrue);
+    expect(connection.suspended, isFalse);
+    expect(connection.ended, isFalse);
+    expect(connection.terminalId, 'terminal-one');
+    expect(api.closed, isEmpty);
+    connection.send('new input');
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(api.inputs, [
+      {'data': base64Encode(utf8.encode('new input'))},
+      {'cols': 99, 'rows': 41},
+    ]);
+    api.frames.add({'sequence': 3, 'suspended': true});
+    api.frames.add({'sequence': 4, 'exit': 1, 'restoreFailed': true});
+    await Future<void>.delayed(Duration.zero);
+    expect(connection.ready, isFalse);
+    expect(connection.suspended, isFalse);
+    expect(connection.error, 'Impossible de rouvrir un terminal du Bridge.');
+    await connection.close();
+    connection.dispose();
+    await api.frames.close();
+  });
+
   test('the complete proposed plan replaces streamed fragments', () {
     final at = DateTime.utc(2026);
     final events = [

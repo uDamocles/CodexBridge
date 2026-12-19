@@ -32,11 +32,13 @@ const englishStrings = <String, String>{
   "Serveur": "Server",
   "Mettre à jour maintenant": "Update now",
   "Mises à jour automatiques via le Bridge": "Automatic updates via Bridge",
-  "Toutes les 24 h, quand Codex est inactif.":
-      "Every 24 hours, when Codex is idle.",
+  "Toutes les 24 h, quand Codex est inactif. Le Bridge rouvre ensuite ses terminaux.":
+      "Every 24 hours when Codex is idle. Bridge then reopens its terminals.",
   "Dernière vérification": "Last checked",
-  "En attente de la fin des tâches et de la fermeture des terminaux du Bridge.":
-      "Waiting for tasks to finish and Bridge terminals to close.",
+  "En attente de la fin des tâches et de la résolution des demandes.":
+      "Waiting for tasks to finish and pending requests to be resolved.",
+  "Impossible de rouvrir un terminal du Bridge.":
+      "Could not reopen a Bridge terminal.",
   "Mise à jour en cours…": "Updating…",
   "Mise à jour installée.": "Update installed.",
   "Le serveur est à jour.": "The server is up to date.",

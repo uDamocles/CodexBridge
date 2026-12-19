@@ -749,7 +749,7 @@ backend répond encore à la requête signée.
 
 ### Mise à jour du serveur Codex
 
-Dans **Préférences → Maintenance**, vérifiez les versions de la CLI et du serveur ainsi que le résultat du dernier contrôle. Le service vérifie les versions au démarrage puis recherche une version stable toutes les 24 h. Vous pouvez désactiver la recherche automatique ou lancer **Mettre à jour maintenant**. L’installation attend la fin des tâches, des demandes en attente et des terminaux ouverts depuis le Bridge.
+Dans **Préférences → Maintenance**, vérifiez les versions de la CLI et du serveur ainsi que le résultat du dernier contrôle. Le service vérifie les versions au démarrage puis recherche une version stable toutes les 24 h. Vous pouvez désactiver la recherche automatique ou lancer **Mettre à jour maintenant**. Le Bridge attend la fin des tâches et la résolution des demandes. Il ferme ses propres terminaux, lance la mise à jour puis les rouvre sur les mêmes conversations, même si la mise à jour échoue. Le texte non envoyé dans le terminal peut être perdu. Le service vérifie de nouveau l’inactivité après la fermeture. Si une tâche a démarré, il rouvre les terminaux et reporte la mise à jour. Les terminaux externes restent ouverts.
 
 En cas d’échec, vérifiez depuis le compte de l’hôte que `codex app-server daemon version` fonctionne. Mettez la CLI à jour séparément si nécessaire. Relancez le contrôle depuis les préférences et vérifiez la version du serveur après reconnexion.
 

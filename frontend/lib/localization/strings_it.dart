@@ -29,10 +29,11 @@ const itStrings = <String, String>{
   "Mettre à jour maintenant": "Aggiorna ora",
   "Mises à jour automatiques via le Bridge":
       "Aggiornamenti automatici tramite Bridge",
-  "Toutes les 24 h, quand Codex est inactif.":
-      "Ogni 24 ore, quando Codex è inattivo.",
+  "Toutes les 24 h, quand Codex est inactif. Le Bridge rouvre ensuite ses terminaux.": "Ogni 24 ore, quando Codex è inattivo. Il Bridge riapre poi i suoi terminali.",
   "Dernière vérification": "Ultima verifica",
-  "En attente de la fin des tâches et de la fermeture des terminaux du Bridge.": "In attesa che le attività finiscano e i terminali del Bridge vengano chiusi.",
+  "En attente de la fin des tâches et de la résolution des demandes.": "In attesa che le attività terminino e le richieste in sospeso vengano risolte.",
+  "Impossible de rouvrir un terminal du Bridge.":
+      "Impossibile riaprire un terminale del Bridge.",
   "Mise à jour en cours…": "Aggiornamento in corso…",
   "Mise à jour installée.": "Aggiornamento installato.",
   "Le serveur est à jour.": "Il server è aggiornato.",

@@ -57,7 +57,8 @@ class _CodexUpdatePreferencesState extends State<CodexUpdatePreferences> {
       final busy = submitting || status.state == 'updating';
       final error = status.state == 'failed' || status.state == 'unsupported';
       final message = switch (status.state) {
-        'waiting' => 'En attente de la fin des tâches et de la fermeture des terminaux du Bridge.',
+        'waiting' =>
+          'En attente de la fin des tâches et de la résolution des demandes.',
         'updating' => 'Mise à jour en cours…',
         'updated' => 'Mise à jour installée.',
         'current' => 'Le serveur est à jour.',
@@ -71,6 +72,7 @@ class _CodexUpdatePreferencesState extends State<CodexUpdatePreferences> {
           'installer' => 'Échec du téléchargement ou de l’exécution du programme d’installation de Codex.',
           'version' => 'Impossible de lire la version du serveur. Vérifiez que Codex est démarré.',
           'verification' => 'Impossible de confirmer la version après la mise à jour. Vérifiez que Codex est démarré.',
+          'terminals' => 'Impossible de rouvrir un terminal du Bridge.',
           'storage' =>
             'Le Bridge ne peut pas enregistrer l’état de la mise à jour.',
           'command' => 'La commande de mise à jour de Codex a échoué. Vérifiez-la dans le terminal de l’hôte.',
@@ -97,7 +99,9 @@ class _CodexUpdatePreferencesState extends State<CodexUpdatePreferences> {
             key: const Key('codex-auto-update'),
             title: Text(context.tr('Mises à jour automatiques via le Bridge')),
             subtitle: Text(
-              context.tr('Toutes les 24 h, quand Codex est inactif.'),
+              context.tr(
+                'Toutes les 24 h, quand Codex est inactif. Le Bridge rouvre ensuite ses terminaux.',
+              ),
             ),
             value: status.automatic,
             onChanged: busy ? null : (value) => submit(automatic: value),

@@ -80,38 +80,37 @@ func (t *codexTerminal) launch(binary, threadID, directory string, cols, rows in
 	}
 	t.sendInput = func(value any) error { return json.NewEncoder(input).Encode(value) }
 	t.closeInput = func() { _ = input.Close() }
+	t.processDone = make(chan struct{})
 	go t.read(output, cmd)
 	return nil
 }
 
 func (t *codexTerminal) read(output io.ReadCloser, cmd *exec.Cmd) {
-	defer close(t.done)
 	defer output.Close()
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
-	hasExit := false
+	var exit *int
 	for scanner.Scan() {
 		var frame terminalFrame
 		if json.Unmarshal(scanner.Bytes(), &frame) != nil {
 			continue
 		}
 		if frame.Exit != nil {
-			hasExit = true
+			exit = frame.Exit
+			continue
 		}
 		t.publish(frame)
 	}
 	err := cmd.Wait()
-	if !hasExit {
-		code := 0
-		if err != nil {
-			code = 1
-		}
-		t.publish(terminalFrame{Exit: &code})
+	code := 0
+	if exit != nil {
+		code = *exit
+	} else if err != nil {
+		code = 1
 	}
-	t.mu.Lock()
-	t.closed = true
-	t.mu.Unlock()
+	t.processExited(code)
 }
+
 func runDashboardCommand(environmentName, successMessage string) string {
 	commandPath := strings.TrimSpace(os.Getenv(environmentName))
 	if commandPath == "" {

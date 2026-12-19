@@ -30,10 +30,11 @@ const esStrings = <String, String>{
   "Mettre à jour maintenant": "Actualizar ahora",
   "Mises à jour automatiques via le Bridge":
       "Actualizaciones automáticas a través del Bridge",
-  "Toutes les 24 h, quand Codex est inactif.":
-      "Cada 24 horas, cuando Codex esté inactivo.",
+  "Toutes les 24 h, quand Codex est inactif. Le Bridge rouvre ensuite ses terminaux.": "Cada 24 horas, cuando Codex está inactivo. Después, el Bridge vuelve a abrir sus terminales.",
   "Dernière vérification": "Última comprobación",
-  "En attente de la fin des tâches et de la fermeture des terminaux du Bridge.": "Esperando a que terminen las tareas y se cierren las terminales del Bridge.",
+  "En attente de la fin des tâches et de la résolution des demandes.": "Esperando a que terminen las tareas y se resuelvan las solicitudes pendientes.",
+  "Impossible de rouvrir un terminal du Bridge.":
+      "No se pudo volver a abrir un terminal del Bridge.",
   "Mise à jour en cours…": "Actualizando…",
   "Mise à jour installée.": "Actualización instalada.",
   "Le serveur est à jour.": "El servidor está actualizado.",

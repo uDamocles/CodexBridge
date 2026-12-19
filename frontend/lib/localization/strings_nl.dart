@@ -30,11 +30,11 @@ const nlStrings = <String, String>{
   "Mettre à jour maintenant": "Nu bijwerken",
   "Mises à jour automatiques via le Bridge":
       "Automatische updates via de Bridge",
-  "Toutes les 24 h, quand Codex est inactif.":
-      "Elke 24 uur, als Codex inactief is.",
+  "Toutes les 24 h, quand Codex est inactif. Le Bridge rouvre ensuite ses terminaux.": "Elke 24 uur wanneer Codex inactief is. Daarna opent de Bridge zijn terminals opnieuw.",
   "Dernière vérification": "Laatst gecontroleerd",
-  "En attente de la fin des tâches et de la fermeture des terminaux du Bridge.":
-      "Wacht tot de taken klaar zijn en de Bridge-terminals gesloten zijn.",
+  "En attente de la fin des tâches et de la résolution des demandes.": "Wachten tot de taken zijn voltooid en de openstaande verzoeken zijn afgehandeld.",
+  "Impossible de rouvrir un terminal du Bridge.":
+      "Een Bridge-terminal kon niet opnieuw worden geopend.",
   "Mise à jour en cours…": "Bezig met bijwerken…",
   "Mise à jour installée.": "Update geïnstalleerd.",
   "Le serveur est à jour.": "De server is up-to-date.",

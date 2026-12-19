@@ -160,8 +160,8 @@ func TestUpdateDefersForLiveWork(t *testing.T) {
 	}
 	delete(h.approvals, "pending")
 	b.terminals.items["terminal"] = &codexTerminal{done: make(chan struct{})}
-	if b.daemonIdle(ctx, true) {
-		t.Fatal("open terminal")
+	if !b.daemonIdle(ctx, true) {
+		t.Fatal("an idle terminal should not block maintenance")
 	}
 }
 
@@ -237,5 +237,124 @@ func TestUpdateFailureRedaction(t *testing.T) {
 	data, err := os.ReadFile(u.path)
 	if err != nil || u.snapshot().Failure != "preferences" || strings.Contains(string(data), "private user path") {
 		t.Fatal(err, u.snapshot())
+	}
+}
+
+func TestUpdateRestoresOnlyOpenBridgeTerminals(t *testing.T) {
+	for _, tc := range []struct{ scenario, state string }{
+		{"automatic", "updated"}, {"manual", "current"}, {"failure", "failed"}, {"newWork", "waiting"}, {"closed", "updated"}, {"missingDirectory", "failed"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			b, post := testUpdateServer(t)
+			t.Setenv("CODEX_BRIDGE_TERMINAL_CODEX_BIN", fakeTerminalCLI(t))
+			t.Cleanup(b.terminals.close)
+			u := b.updates
+			if tc.scenario != "automatic" {
+				if post("update-toggle-nonce-02", `{"automatic":false}`) != 202 || post("update-manual-nonce-02", `{"updateNow":true}`) != 202 {
+					t.Fatal("manual request failed")
+				}
+			}
+			open := func(thread string) *codexTerminal {
+				item, err := b.terminals.start("session-"+thread, thread, config{ProjectDirectory: t.TempDir()}, 80, 24)
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitTerminal(t, item, "READY")
+				return item
+			}
+			first, second := open("first"), open("second")
+			firstID, oldFirst, oldSecond := first.id, first.processDone, second.processDone
+			if err := first.send(map[string]any{"cols": 101, "rows": 41}); err != nil {
+				t.Fatal(err)
+			}
+			checked, calls := 0, 0
+			u.idle = func(context.Context, bool) bool {
+				checked++
+				if checked == 1 {
+					return true
+				}
+				for _, ch := range []chan struct{}{oldFirst, oldSecond} {
+					select {
+					case <-ch:
+					default:
+						t.Fatal("checked before both processes stopped")
+					}
+				}
+				return tc.scenario != "newWork"
+			}
+			u.stillIdle = func(bool) bool { return true }
+			u.command = func(_ context.Context, action string) ([]byte, error) {
+				if action == "version" {
+					return []byte(`{"status":"running","cliVersion":"2","appServerVersion":"2"}`), nil
+				}
+				calls++
+				if checked != 2 || u.gate.TryRLock() {
+					t.Fatal("update without exclusive idle check")
+				}
+				select {
+				case <-first.done:
+					t.Fatal("terminal stream ended")
+				default:
+				}
+				if first.send(map[string]any{"data": "eA=="}) == nil {
+					t.Fatal("input accepted while suspended")
+				}
+				switch tc.scenario {
+				case "closed":
+					second.close()
+				case "missingDirectory":
+					if err := os.Rename(second.directory, filepath.Join(t.TempDir(), "moved")); err != nil {
+						t.Fatal(err)
+					}
+				case "failure":
+					return nil, errors.New("update failure")
+				case "manual":
+					return []byte(`{"status":"noUpdate"}`), nil
+				}
+				return []byte(`{"status":"updated"}`), nil
+			}
+			now := time.Now().UTC()
+			u.tick(context.Background(), now, false)
+			s := u.snapshot()
+			if s.State != tc.state || checked != 2 {
+				t.Fatal(s, checked)
+			}
+			if tc.scenario == "newWork" {
+				if calls != 0 || !u.due(now) || s.Checked != nil {
+					t.Fatal("lost pending request")
+				}
+			} else if calls != 1 {
+				t.Fatal("missing update")
+			}
+			if first.id != firstID || first.processDone == oldFirst {
+				t.Fatal("terminal identity or restart")
+			}
+			waitTerminal(t, first, `"first"`)
+			first.mu.Lock()
+			reset := first.frames[0].Reset && first.frames[0].Sequence > 1
+			first.mu.Unlock()
+			if !reset {
+				t.Fatal("missing reset")
+			}
+			if err := first.send(map[string]any{"data": "U0laRQ0="}); err != nil {
+				t.Fatal(err)
+			}
+			waitTerminal(t, first, "SIZE:101,41")
+			if tc.scenario == "closed" || tc.scenario == "missingDirectory" {
+				select {
+				case <-second.done:
+				default:
+					t.Fatal("reopened a closed or unavailable terminal")
+				}
+				if tc.scenario == "missingDirectory" && s.Failure != "terminals" {
+					t.Fatal(s)
+				}
+			} else {
+				if second.processDone == oldSecond {
+					t.Fatal("second process not restarted")
+				}
+				waitTerminal(t, second, `"second"`)
+			}
+		})
 	}
 }

@@ -33,10 +33,12 @@ const deStrings = <String, String>{
   "Mettre à jour maintenant": "Jetzt aktualisieren",
   "Mises à jour automatiques via le Bridge":
       "Automatische Updates über die Bridge",
-  "Toutes les 24 h, quand Codex est inactif.":
-      "Alle 24 Stunden, wenn Codex inaktiv ist.",
+  "Toutes les 24 h, quand Codex est inactif. Le Bridge rouvre ensuite ses terminaux.": "Alle 24 Stunden, wenn Codex inaktiv ist. Danach öffnet die Bridge ihre Terminals erneut.",
   "Dernière vérification": "Letzte Prüfung",
-  "En attente de la fin des tâches et de la fermeture des terminaux du Bridge.": "Wartet auf den Abschluss der Aufgaben und das Schließen der Bridge-Terminals.",
+  "En attente de la fin des tâches et de la résolution des demandes.":
+      "Warten auf den Abschluss der Aufgaben und die Klärung offener Anfragen.",
+  "Impossible de rouvrir un terminal du Bridge.":
+      "Ein Bridge-Terminal konnte nicht wieder geöffnet werden.",
   "Mise à jour en cours…": "Aktualisierung läuft…",
   "Mise à jour installée.": "Update installiert.",
   "Le serveur est à jour.": "Der Server ist auf dem neuesten Stand.",

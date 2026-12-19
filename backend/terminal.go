@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,25 +16,32 @@ import (
 )
 
 type terminalFrame struct {
-	Sequence int64  `json:"sequence"`
-	Data     string `json:"data,omitempty"`
-	Exit     *int   `json:"exit,omitempty"`
-	Reset    bool   `json:"reset,omitempty"`
+	Sequence      int64  `json:"sequence"`
+	Data          string `json:"data,omitempty"`
+	Exit          *int   `json:"exit,omitempty"`
+	Reset         bool   `json:"reset,omitempty"`
+	Suspended     bool   `json:"suspended,omitempty"`
+	RestoreFailed bool   `json:"restoreFailed,omitempty"`
 }
 
 type codexTerminal struct {
 	mu            sync.Mutex
 	writeMu       sync.Mutex
 	id, sessionID string
-	sendInput     func(any) error
-	closeInput    func()
-	frames        []terminalFrame
-	bytes         int
-	sequence      int64
-	changed       chan struct{}
-	done          chan struct{}
-	closed        bool
-	lastSeen      time.Time
+	// The stream and its ID live across multiple child TUI processes.
+	binary, threadID, directory string
+	cols, rows                  int
+	processDone                 chan struct{}
+	suspended                   bool
+	sendInput                   func(any) error
+	closeInput                  func()
+	frames                      []terminalFrame
+	bytes                       int
+	sequence                    int64
+	changed                     chan struct{}
+	done                        chan struct{}
+	closed                      bool
+	lastSeen                    time.Time
 }
 
 type terminalManager struct {
@@ -68,7 +77,11 @@ func (m *terminalManager) start(sessionID, threadID string, cfg config, cols, ro
 	if len(m.items) >= 16 {
 		return nil, errors.New("Trop de terminaux Codex sont déjà ouverts.")
 	}
-	t := &codexTerminal{id: randomIdentifier(24), sessionID: sessionID, changed: make(chan struct{}), done: make(chan struct{}), lastSeen: time.Now()}
+	t := &codexTerminal{
+		id: randomIdentifier(24), sessionID: sessionID,
+		binary: binary, threadID: threadID, directory: cfg.ProjectDirectory, cols: cols, rows: rows,
+		changed: make(chan struct{}), done: make(chan struct{}), lastSeen: time.Now(),
+	}
 	if err := t.launch(binary, threadID, cfg.ProjectDirectory, cols, rows); err != nil {
 		return nil, err
 	}
@@ -80,6 +93,12 @@ func (m *terminalManager) start(sessionID, threadID string, cfg config, cols, ro
 func (t *codexTerminal) publish(frame terminalFrame) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if !t.suspended && !t.closed {
+		t.publishLocked(frame)
+	}
+}
+
+func (t *codexTerminal) publishLocked(frame terminalFrame) {
 	t.sequence++
 	frame.Sequence = t.sequence
 	t.frames = append(t.frames, frame)
@@ -92,26 +111,156 @@ func (t *codexTerminal) publish(frame terminalFrame) {
 	t.changed = make(chan struct{})
 }
 
-func (t *codexTerminal) send(value any) error {
+func (t *codexTerminal) send(value map[string]any) error {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
 	t.mu.Lock()
-	closed := t.closed
+	unavailable := t.closed || t.suspended
 	t.lastSeen = time.Now()
 	t.mu.Unlock()
-	if closed {
+	if unavailable {
 		return errors.New("Le terminal Codex est fermé.")
 	}
-	return t.sendInput(value)
+	if err := t.sendInput(value); err != nil {
+		return err
+	}
+	cols, hasCols := value["cols"].(int)
+	rows, hasRows := value["rows"].(int)
+	if hasCols && hasRows {
+		t.cols, t.rows = cols, rows
+	}
+	return nil
+}
+
+// Process exit and terminal closure are different events during maintenance.
+func (t *codexTerminal) processExited(code int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	close(t.processDone)
+	if !t.suspended || t.closed {
+		t.finishLocked(code, false)
+	}
+}
+
+func (t *codexTerminal) finishLocked(code int, restoreFailed bool) {
+	select {
+	case <-t.done:
+		return
+	default:
+	}
+	t.closed = true
+	t.publishLocked(terminalFrame{Exit: &code, RestoreFailed: restoreFailed})
+	close(t.done)
 }
 
 func (t *codexTerminal) close() {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
 	t.closed = true
+	if t.suspended {
+		t.finishLocked(0, false)
+		t.mu.Unlock()
+		return
+	}
 	t.mu.Unlock()
-	t.closeInput() // The host closes this TUI only, never the Codex daemon.
+	t.closeInput() // Close only this peer, never the Codex daemon.
+}
+
+type suspendedTerminal struct {
+	terminal *codexTerminal
+	stopped  <-chan struct{}
+}
+
+// The updater holds the admission gate. Users may still close a terminal.
+func (m *terminalManager) suspendForUpdate() []suspendedTerminal {
+	m.mu.Lock()
+	terminals := make([]*codexTerminal, 0, len(m.items))
+	for _, t := range m.items {
+		terminals = append(terminals, t)
+	}
+	m.mu.Unlock()
+	var suspended []suspendedTerminal
+	for _, t := range terminals {
+		t.writeMu.Lock()
+		t.mu.Lock()
+		if t.closed || t.suspended {
+			// A close request may still be draining a process. Wait for it too,
+			// but resume() must never reopen a user-closed terminal.
+			if t.closed && t.processDone != nil {
+				select {
+				case <-t.processDone:
+				default:
+					suspended = append(suspended, suspendedTerminal{t, t.processDone})
+				}
+			}
+			t.mu.Unlock()
+			t.writeMu.Unlock()
+			continue
+		}
+		t.suspended = true
+		suspended = append(suspended, suspendedTerminal{t, t.processDone})
+		t.publishLocked(terminalFrame{Suspended: true})
+		t.mu.Unlock()
+		t.closeInput()
+		t.writeMu.Unlock()
+	}
+	return suspended
+}
+
+func waitForTerminals(ctx context.Context, terminals []suspendedTerminal) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for _, item := range terminals {
+		select {
+		case <-item.stopped:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
+}
+
+func (item suspendedTerminal) resume() bool {
+	t := item.terminal
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || !t.suspended || t.processDone != item.stopped {
+		return true
+	}
+	select {
+	case <-item.stopped:
+	default:
+		// Never run two processes for one terminal, even after a stop timeout.
+		t.finishLocked(1, true)
+		return false
+	}
+	if _, err := exec.LookPath(t.binary); err != nil || t.launch(t.binary, t.threadID, t.directory, t.cols, t.rows) != nil {
+		t.finishLocked(1, true)
+		return false
+	}
+	t.suspended = false
+	t.lastSeen = time.Now()
+	t.frames = nil
+	t.bytes = 0
+	t.publishLocked(terminalFrame{Reset: true})
+	return true
+}
+
+func restoreTerminals(terminals []suspendedTerminal) bool {
+	ok := true
+	for _, item := range terminals {
+		if !item.resume() {
+			ok = false
+		}
+	}
+	return ok
 }
 
 func (t *codexTerminal) expire() {
@@ -123,7 +272,7 @@ func (t *codexTerminal) expire() {
 			return
 		case <-ticker.C:
 			t.mu.Lock()
-			idle := time.Since(t.lastSeen) > 10*time.Minute
+			idle := !t.suspended && time.Since(t.lastSeen) > 10*time.Minute
 			t.mu.Unlock()
 			if idle {
 				t.close()

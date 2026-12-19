@@ -521,7 +521,15 @@ class _CodexTerminalPageState extends State<CodexTerminalPage>
                 ),
               ],
             ),
-          if (connection.ended)
+          if (connection.suspended && connection.error == null)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(context.tr('Mise à jour en cours…')),
+              ),
+            ),
+          if (connection.ended && connection.error == null)
             Padding(
               padding: const EdgeInsets.all(12),
               child: Text(

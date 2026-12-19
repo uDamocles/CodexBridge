@@ -86,6 +86,7 @@ func (t *codexTerminal) launchConPTY(binary, directory string, args []string, co
 	}
 	// Keep draining output while ClosePseudoConsole releases the console. Closing
 	// the terminal never signals the shared Codex daemon or another conversation.
+	t.processDone = make(chan struct{})
 	var once sync.Once
 	stopped := make(chan struct{})
 	pending := make(chan []byte, 16)
@@ -146,22 +147,20 @@ func (t *codexTerminal) launchConPTY(binary, directory string, args []string, co
 			}
 			if err != nil {
 				if err != io.EOF {
-					t.close()
+					t.closeInput()
 				}
 				return
 			}
 		}
 	}()
 	go func() {
-		defer close(t.done)
 		defer windows.CloseHandle(process)
 		windows.WaitForSingleObject(process, windows.INFINITE)
 		var status uint32 = 1
 		windows.GetExitCodeProcess(process, &status)
-		t.close()
+		t.closeInput()
 		<-drained
-		code := int(status)
-		t.publish(terminalFrame{Exit: &code})
+		t.processExited(int(status))
 	}()
 	return nil
 }

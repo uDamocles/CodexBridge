@@ -35,6 +35,7 @@ type daemonVersion struct {
 }
 
 type codexUpdates struct {
+	terminals *terminalManager
 	gate      sync.RWMutex
 	activity  atomic.Uint64
 	mu        sync.Mutex
@@ -50,7 +51,10 @@ type codexUpdates struct {
 }
 
 func newCodexUpdates(path string, b *brokerServer) *codexUpdates {
-	u := &codexUpdates{path: path, wake: make(chan struct{}, 1), command: daemonCommand, idle: b.daemonIdle, stillIdle: b.locallyIdle, publish: b.publishUpdate}
+	u := &codexUpdates{
+		terminals: b.terminals, path: path, wake: make(chan struct{}, 1),
+		command: daemonCommand, idle: b.daemonIdle, stillIdle: b.locallyIdle, publish: b.publishUpdate,
+	}
 	u.status.Automatic = true
 	if raw, err := os.ReadFile(path); err == nil {
 		u.status.Automatic = false
@@ -274,6 +278,7 @@ func (u *codexUpdates) tick(ctx context.Context, now time.Time, startup bool) {
 		u.mu.Unlock()
 		return
 	}
+	wasManual, previousCheck := u.manual, u.status.Checked
 	u.manual = false
 	u.status.Checked = &now
 	u.status.Failure = ""
@@ -297,6 +302,23 @@ func (u *codexUpdates) tick(ctx context.Context, now time.Time, startup bool) {
 	}
 	u.publish(u.status, false)
 	u.mu.Unlock()
+	// Keep the event streams alive while detaching only Bridge-owned peers.
+	// A native client can start a turn even while the Bridge gate is locked.
+	peers := u.terminals.suspendForUpdate()
+	running := v.Status == "running"
+	if len(peers) > 0 && (!waitForTerminals(ctx, peers) || ctx.Err() != nil || !u.idle(ctx, running) || !u.stillIdle(running)) {
+		restored := restoreTerminals(peers)
+		u.mu.Lock()
+		if restored {
+			u.manual, u.status.Checked = wasManual, previousCheck
+			u.finishLocked("waiting")
+		} else {
+			u.status.Failure = "terminals"
+			u.finishLocked("failed")
+		}
+		u.mu.Unlock()
+		return
+	}
 	data, err := u.command(ctx, "update")
 	var result struct{ Status string }
 	state := "failed"
@@ -311,6 +333,7 @@ func (u *codexUpdates) tick(ctx context.Context, now time.Time, startup bool) {
 		}
 	}
 	after, afterErr := u.version(ctx)
+	restored := restoreTerminals(peers)
 	u.mu.Lock()
 	if afterErr == nil {
 		u.setVersions(after)
@@ -320,6 +343,10 @@ func (u *codexUpdates) tick(ctx context.Context, now time.Time, startup bool) {
 	} else if state != "unsupported" && (afterErr != nil || v.Status == "running" && after.Status != "running") {
 		u.status.Failure = daemonFailure(afterErr, "verification")
 		state = "failed"
+	}
+	if !restored && state != "failed" {
+		state = "failed"
+		u.status.Failure = "terminals"
 	}
 	u.finishLocked(state)
 	u.mu.Unlock()
@@ -379,16 +406,6 @@ func (b *brokerServer) locallyIdle(running bool) bool {
 	if os.Getenv("CODEX_BRIDGE_CONSOLE_SOCKET") != "" {
 		return false
 	}
-	b.terminals.mu.Lock()
-	for _, t := range b.terminals.items {
-		select {
-		case <-t.done:
-		default:
-			b.terminals.mu.Unlock()
-			return false
-		}
-	}
-	b.terminals.mu.Unlock()
 	b.registry.mu.RLock()
 	defer b.registry.mu.RUnlock()
 	if (b.registry.console != nil) != running {

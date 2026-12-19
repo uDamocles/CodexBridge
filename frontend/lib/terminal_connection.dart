@@ -18,6 +18,8 @@ class BridgeTerminalConnection extends ChangeNotifier {
   String? error;
   bool ready = false;
   bool ended = false;
+  bool suspended = false;
+  int _inputEpoch = 0;
   bool _closed = false;
   bool _disposed = false;
   bool _paused = false;
@@ -62,7 +64,7 @@ class BridgeTerminalConnection extends ChangeNotifier {
           (frame) {
             if (_closed || generation != _generation) return;
             if (frame['connected'] == true) {
-              ready = true;
+              ready = !suspended;
               error = null;
               _notify();
               return;
@@ -71,7 +73,18 @@ class BridgeTerminalConnection extends ChangeNotifier {
             if (sequence <= _sequence) return;
             _sequence = sequence;
             error = null;
+            if (frame['suspended'] == true || frame['reset'] == true) {
+              // Never send keys queued for the old TUI to its replacement.
+              _discardInput();
+              suspended = frame['suspended'] == true;
+              ready = !suspended;
+              if (ready) resize(_cols, _rows);
+            }
             if (frame['exit'] != null) {
+              if (frame['restoreFailed'] == true) {
+                error = 'Impossible de rouvrir un terminal du Bridge.';
+              }
+              suspended = false;
               ended = true;
               ready = false;
             }
@@ -112,15 +125,30 @@ class BridgeTerminalConnection extends ChangeNotifier {
     }
   }
 
+  void _discardInput() {
+    _inputEpoch++;
+    _flush?.cancel();
+    _flush = null;
+    _resize?.cancel();
+    _pending.clear();
+  }
+
   void _write(Map<String, Object?> value) {
+    final epoch = _inputEpoch;
     final id = terminalId;
     _writes = _writes
         .then((_) async {
-          if (!_closed && !_paused && ready && id != null && id == terminalId) {
+          if (epoch == _inputEpoch &&
+              !_closed &&
+              !_paused &&
+              ready &&
+              id != null &&
+              id == terminalId) {
             await api.terminalInput(sessionId, id, value);
           }
         })
         .catchError((Object failure) {
+          if (epoch != _inputEpoch || _closed || ended) return;
           error = failure.toString();
           ready = false;
           _notify();
@@ -141,9 +169,7 @@ class BridgeTerminalConnection extends ChangeNotifier {
     _paused = true;
     _generation++;
     _retry?.cancel();
-    _flush?.cancel();
-    _flush = null;
-    _pending.clear();
+    _discardInput();
     await _subscription?.cancel();
   }
 
@@ -166,9 +192,8 @@ class BridgeTerminalConnection extends ChangeNotifier {
     ready = false;
     ended = false;
     error = null;
-    _pending.clear();
-    _flush?.cancel();
-    _flush = null;
+    suspended = false;
+    _discardInput();
     if (previous != null) {
       unawaited(
         api.closeTerminal(sessionId, previous).catchError((Object _) {}),
